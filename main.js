@@ -1,8 +1,11 @@
 "use strict";
 
 const { Plugin, Notice, FuzzySuggestModal, MarkdownView, PluginSettingTab, Setting } = require("obsidian");
-let folding;
-try { folding = require("@codemirror/language"); } catch { /* Older editor builds. */ }
+let folding, appendConfig;
+try {
+  folding = require("@codemirror/language");
+  appendConfig = require("@codemirror/state").StateEffect.appendConfig;
+} catch { /* Older editor builds. */ }
 
 function scan(lines) {
   const headings = [], stack = [], blocked = [];
@@ -413,7 +416,7 @@ function foldPlan(editor, doc, result) {
   return { cm, desired, cursor };
 }
 
-function restoreFolds({ cm, desired }) {
+function restoreFolds({ cm, desired, selection }) {
   const key = ({ from, to }) => from + ":" + to;
   const wanted = new Set(desired.map(key)), existing = new Set(), effects = [];
   folding.foldedRanges(cm.state).between(0, cm.state.doc.length, (from, to) => {
@@ -423,7 +426,46 @@ function restoreFolds({ cm, desired }) {
   });
   for (const range of desired) if (!existing.has(key(range))) effects.push(folding.foldEffect.of(range));
   // Dispatch synchronously before the editor paints the moved text.
-  if (effects.length) cm.dispatch({ effects });
+  if (effects.length || selection) cm.dispatch({ effects, ...(selection ? { selection } : {}) });
+}
+
+const globalFoldModes = new WeakMap();
+
+function cycleDocument(editor, checking = false, fromHotkey = false) {
+  const cm = editor.cm;
+  if (!folding || !cm?.state || !cm.dispatch || !singleCursor(editor)) return false;
+  const doc = documentLines(editor.getValue());
+  if (!doc.headings.length || doc.setext || (fromHotkey && tableAt(doc, editor.getCursor().line))) return false;
+  const needsExtension = folding.foldState && !cm.state.field(folding.foldState, false);
+  if (needsExtension && !appendConfig) return false;
+
+  function ranges(mode) {
+    if (mode === 2) return [];
+    return doc.headings.flatMap((heading, i) => {
+      if (mode === 0 && heading.parent) return [];
+      const end = mode === 0 ? heading.end : doc.headings[i + 1]?.start ?? doc.lines.length;
+      let last = end - 1;
+      while (last > heading.start && !doc.lines[last].trim()) last--;
+      if (last <= heading.start) return [];
+      return [{ from: cm.state.doc.line(heading.start + 1).to, to: cm.state.doc.line(last + 1).to }];
+    });
+  }
+  if (!ranges(0).length) return false;
+  if (checking) return true;
+  const signature = list => list.map(({ from, to }) => from + ":" + to).sort().join(",");
+  const current = [];
+  folding.foldedRanges(cm.state).between(0, cm.state.doc.length, (from, to) => current.push({ from, to }));
+  const previous = globalFoldModes.get(cm);
+  const mode = previous?.signature === signature(current) ? (previous.mode + 1) % 3 : 0;
+  const desired = ranges(mode);
+  const cursor = editor.getCursor();
+  const caret = editor.posToOffset(cursor);
+  const hidingCaret = desired.find(r => r.from < caret && caret <= r.to);
+  const selection = hidingCaret ? { anchor: hidingCaret.from } : undefined;
+  if (needsExtension) cm.dispatch({ effects: appendConfig.of(folding.codeFolding()) });
+  restoreFolds({ cm, desired, selection });
+  globalFoldModes.set(cm, { mode, signature: signature(desired) });
+  return true;
 }
 
 function apply(editor, original, doc, result) {
@@ -467,18 +509,37 @@ class BetterOrgSettings extends PluginSettingTab {
       .setDesc("Use these keys on headings and in tables. Outside those contexts your normal shortcuts still apply. Turn this off to assign your own BetterOrg hotkeys.")
       .addToggle(toggle => toggle.setValue(this.plugin.useArrows).onChange(async value => {
         this.plugin.useArrows = value;
-        await this.plugin.saveData({ useArrows: value });
+        await this.plugin.saveOptions();
+      }));
+    new Setting(this.containerEl)
+      .setName("Shift + Tab cycles document folding")
+      .setDesc("Cycles the Markdown outline outside tables. Disable to keep the original Shift + Tab behavior.")
+      .addToggle(toggle => toggle.setValue(this.plugin.useFoldTab).onChange(async value => {
+        this.plugin.useFoldTab = value;
+        await this.plugin.saveOptions();
       }));
   }
 }
 
 module.exports = class BetterOrg extends Plugin {
   async onload() {
-    this.useArrows = (await this.loadData())?.useArrows !== false;
+    const options = await this.loadData();
+    this.useArrows = options?.useArrows !== false;
+    this.useFoldTab = options?.useFoldTab !== false;
     this.addSettingTab(new BetterOrgSettings(this));
     // Capture before Obsidian's line-swap and list shortcuts. Only claim a
     // recognized structure, including at its boundaries (never swap one line).
     this.registerDomEvent(window, "keydown", event => {
+      if (this.useFoldTab && event.key === "Tab" && event.shiftKey && !event.altKey && !event.ctrlKey &&
+          !event.metaKey && !event.isComposing && !event.defaultPrevented) {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (view?.getMode() === "source" && view.editor?.hasFocus() &&
+            cycleDocument(view.editor, false, true)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
       const direction = /^Arrow(Up|Down|Left|Right)$/.exec(event.key);
       if (!this.useArrows || !direction || !event.altKey || event.ctrlKey ||
           event.metaKey || event.isComposing || event.defaultPrevented) return;
@@ -552,7 +613,13 @@ module.exports = class BetterOrg extends Plugin {
         return true;
       }
     });
+    this.addCommand({
+      id: "cycle-document-folding", name: "Cycle document folding",
+      editorCheckCallback: (checking, editor) => cycleDocument(editor, checking)
+    });
   }
+
+  saveOptions() { return this.saveData({ useArrows: this.useArrows, useFoldTab: this.useFoldTab }); }
 
   onunload() { this.picker?.close(); }
 };

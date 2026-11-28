@@ -43,12 +43,16 @@ async function fixture(text, line, ch = 3) {
   const editor = {
     cm: {
       get state() {
-        return { ranges, doc: { length: text.length, lineAt(offset) {
+        return { ranges, doc: { length: text.length, line(number) {
+          const content = text.split("\n");
+          return { to: content.slice(0, number).join("\n").length };
+        }, lineAt(offset) {
           const { line, ch } = editor.offsetToPos(offset);
           return { number: line + 1, from: offset - ch, to: offset - ch + text.split("\n")[line].length };
         } } };
       },
-      dispatch({ effects }) {
+      dispatch({ effects, selection }) {
+        if (selection) cursor = editor.offsetToPos(selection.anchor);
         for (const effect of effects) {
           if (effect.add) ranges.push(effect.add);
           else ranges = ranges.filter(r => r.from !== effect.remove.from || r.to !== effect.remove.to);
@@ -56,6 +60,7 @@ async function fixture(text, line, ch = 3) {
       }
     },
     getCursor: () => cursor, getValue: () => text, hasFocus: () => true,
+    posToOffset: p => text.split("\n").slice(0, p.line).reduce((n, l) => n + l.length + 1, p.ch),
     listSelections: () => [{ anchor: cursor, head: cursor }],
     offsetToPos(offset) {
       const prefix = text.slice(0, offset).split("\n");
@@ -225,4 +230,25 @@ test("shifted vertical arrows move only the current line outside tables", async 
   const table = await fixture("| A |\n| --- |\n| value |", 2);
   assert.equal(table.key("ArrowUp", { shiftKey: true }).stopped, true);
   assert.equal(table.editor.getValue(), "| A   |\n| --- |");
+});
+
+test("Shift-Tab cycles overview, contents, and show all without changing text", async () => {
+  const text = "# Root\nintro\n## Child\nsecret\n# Next\nbody";
+  const f = await fixture(text, 3, 2);
+  const cycle = () => f.key("Tab", { altKey: false, shiftKey: true });
+  assert.equal(cycle().stopped, true);
+  assert.deepEqual(f.folds, [{ from: 6, to: 28 }, { from: 35, to: 40 }]);
+  assert.deepEqual(f.editor.getCursor(), { line: 0, ch: 6 });
+  cycle();
+  assert.deepEqual(f.folds, [{ from: 35, to: 40 }, { from: 6, to: 12 }, { from: 21, to: 28 }]);
+  cycle();
+  assert.deepEqual(f.folds, []);
+  assert.equal(f.editor.getValue(), text);
+  assert.equal(f.edits, 0);
+});
+
+test("Shift-Tab leaves the table's key handling alone", async () => {
+  const f = await fixture("# Heading\n\n| A |\n| --- |\n| row |", 4);
+  assert.equal(f.key("Tab", { altKey: false, shiftKey: true }).stopped, undefined);
+  assert.equal(f.run("cycle-document-folding", true), true);
 });

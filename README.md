@@ -18,6 +18,8 @@ Outside tables, **Alt + Shift + ↑ / ↓** moves only the current line, regardl
 
 On a list marker, **Alt + ↑ / ↓** swaps sibling items, including their nested items and continuation text. **Alt + ← / →** outdents or indents a single item when safe; add **Shift** to carry its whole branch. Indenting nests under the preceding sibling; outdenting is limited to the last child so it cannot silently adopt later siblings. Ordered-list marker text is preserved.
 
+**Shift + Tab** cycles the whole document through **Overview** (top-level headings), **Contents** (all headings, no section body text), and **Show All**. It leaves table navigation alone and does not edit the note. You can also run **Cycle document folding** from the command palette.
+
 BetterOrg leaves the vault's existing hotkey assignments alone. Its contextual shortcuts work in Obsidian's main window; outside its editing contexts the normal shortcuts still apply. Disable them in **Settings → BetterOrg** if you prefer assigning commands under **Settings → Hotkeys**.
 
 Outline edits skip fenced code and frontmatter, stop at levels 1 and 6, and avoid promotion that would absorb a following section. Notes with detected Setext headings or unclosed protected blocks are not edited by the outline commands. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column.
