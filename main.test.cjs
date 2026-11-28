@@ -99,19 +99,27 @@ test("swaps complete siblings without touching frontmatter or fenced headings", 
   assert.equal(f.run("down"), false);
 });
 
-test("shifts a whole subtree but rejects losing children or exceeding level six", async () => {
+test("shifts a whole subtree but rejects exceeding level six", async () => {
   const f = await fixture("# Root\n## A\n### Child\n## B", 1);
-  assert.equal(f.run("right"), false);
   assert.equal(f.run("shift-right"), true);
   assert.equal(f.editor.getValue(), "# Root\n### A\n#### Child\n## B");
   assert.equal((await fixture("##### A\n###### Child", 0)).run("shift-right"), false);
   assert.equal((await fixture("# A\ntext\n---\n# B", 0)).run("down"), false);
 });
 
-test("unshifted horizontal arrows relevel only the heading when safe", async () => {
-  const f = await fixture("## A\n#### Child\n## B", 0);
+test("unshifted horizontal arrows change only the heading even when that changes its subtree", async () => {
+  const f = await fixture("## A\n### Child\n## B", 0);
   assert.equal(f.key("ArrowRight").stopped, true);
-  assert.equal(f.editor.getValue(), "### A\n#### Child\n## B");
+  assert.equal(f.editor.getValue(), "### A\n### Child\n## B");
+  const promoted = await fixture("## A\n## B", 0);
+  assert.equal(promoted.run("shift-left"), false);
+  assert.equal(promoted.run("left"), true);
+  assert.equal(promoted.editor.getValue(), "# A\n## B");
+  const mixed = await fixture("Setext heading\n===\n\n## A", 3);
+  assert.equal(mixed.run("right"), true);
+  assert.equal(mixed.editor.getValue(), "Setext heading\n===\n\n### A");
+  assert.equal((await fixture("# A", 0)).run("left"), false);
+  assert.equal((await fixture("###### A", 0)).run("right"), false);
 });
 
 test("refiles as last child and adjusts descendants", async () => {

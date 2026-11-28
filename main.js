@@ -66,7 +66,8 @@ function documentLines(value) {
 }
 
 function outline(doc, cursor, action) {
-  if (doc.setext || doc.openBlock) return;
+  const headingOnly = action === "left" || action === "right";
+  if (!headingOnly && (doc.setext || doc.openBlock)) return;
   const { headings, lines } = doc;
   const root = headings.find(h => h.start === cursor.line);
   if (!root) return;
@@ -86,10 +87,9 @@ function outline(doc, cursor, action) {
   const branch = headings.filter(h => h.start >= root.start && h.start < root.end);
   const affected = action.startsWith("shift-") ? branch : [root];
   if (affected.some(h => h.level + delta < 1 || h.level + delta > 6)) return;
-  if (affected.length === 1 && branch.slice(1).some(h => h.level <= root.level + delta)) return;
-  // Promotion must not silently adopt following sections.
+  // Whole-subtree promotion still must not adopt following sections.
   const next = headings.find(h => h.start === root.end);
-  if (next && next.level > root.level + delta) return;
+  if (!headingOnly && next && next.level > root.level + delta) return;
   for (const h of affected) output[h.start] = headingText(h, delta);
   return { output, mapLine: line => line,
     cursor: { ...cursor, ch: Math.max(0, cursor.ch + (cursor.ch > root.indent.length ? delta : 0)) } };

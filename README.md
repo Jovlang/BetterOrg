@@ -22,6 +22,6 @@ On a list marker, **Alt + ↑ / ↓** swaps sibling items, including their neste
 
 BetterOrg leaves the vault's existing hotkey assignments alone. Its contextual shortcuts work in Obsidian's main window; outside its editing contexts the normal shortcuts still apply. Disable them in **Settings → BetterOrg** if you prefer assigning commands under **Settings → Hotkeys**.
 
-Outline edits skip fenced code and frontmatter, stop at levels 1 and 6, and avoid promotion that would absorb a following section. Notes with detected Setext headings or unclosed protected blocks are not edited by the outline commands. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column.
+**Alt + ← / →** changes only the current ATX heading, even if that changes which headings belong to its subtree. Heading levels still stop at 1 and 6. Whole-subtree edits retain their safeguards: they avoid absorbing following sections on promotion and are disabled in notes with detected Setext headings or unclosed protected blocks. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column.
 
 Developer test: run `node --test main.test.cjs` from this directory.
