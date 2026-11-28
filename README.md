@@ -12,7 +12,7 @@ For a manual install, download `main.js` and `manifest.json` from the [latest re
 
 ## Keyboard shortcuts
 
-Use these shortcuts in Obsidian's Source mode. What they do depends on where your cursor is.
+Use these shortcuts while editing a note in Live Preview or Source mode. What they do depends on where your cursor is. If Live Preview's table editor handles a shortcut first, try Source mode.
 
 | Shortcut | Headings | List items | Tables | Other text |
 | --- | --- | --- | --- | --- |
