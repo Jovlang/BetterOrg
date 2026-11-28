@@ -240,6 +240,56 @@ test("shifted vertical arrows move only the current line outside tables", async 
   assert.equal(table.editor.getValue(), "| A   |\n| --- |");
 });
 
+test("Tab cycles only the current subtree and shows only direct children in Children mode", async () => {
+  const text = "# Root\nintro\n## First\nbody\n### Grandchild\ntext\n## Second\nmore\n# Sibling\nkeep";
+  const f = await fixture(text, 0);
+  f.fold(8, 9);
+  const range = (start, end) => {
+    const lines = text.split("\n");
+    const offset = i => f.editor.posToOffset({ line: i, ch: lines[i].length });
+    return { from: offset(start), to: offset(end) };
+  };
+  const sibling = range(8, 9);
+  assert.equal(f.run("cycle-subtree-folding", true), true);
+  assert.deepEqual(f.folds, [sibling]);
+  const tab = () => assert.equal(f.key("Tab", { altKey: false }).defaultPrevented, true);
+  tab();
+  assert.deepEqual(f.folds, [sibling, range(0, 7)]);
+  tab();
+  assert.deepEqual(f.folds, [sibling, range(0, 1), range(2, 5), range(6, 7)]);
+  tab();
+  assert.deepEqual(f.folds, [sibling]);
+  assert.equal(f.editor.getValue(), text);
+  assert.deepEqual(f.editor.getCursor(), { line: 0, ch: 3 });
+  assert.equal(f.edits, 0);
+});
+
+test("moving a subtree in Children mode preserves its partial heading fold", async () => {
+  const f = await fixture("# Root\nintro\n## Child\ndetail\n# Sibling\nkeep", 0);
+  f.run("cycle-subtree-folding");
+  f.run("cycle-subtree-folding");
+  assert.equal(f.run("down"), true);
+  assert.deepEqual(f.folds, [{ from: 21, to: 27 }, { from: 36, to: 43 }]);
+  f.run("cycle-subtree-folding");
+  assert.deepEqual(f.folds, []);
+});
+
+test("Tab toggles leaf headings and leaves tables, body text, and fenced headings alone", async () => {
+  const text = "# Leaf\nbody\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```md\n# Not a heading\n```";
+  const f = await fixture(text, 0);
+  f.fold(0, 9);
+  assert.equal(f.key("Tab", { altKey: false }).defaultPrevented, true);
+  assert.equal(f.folds.length, 0);
+  f.key("Tab", { altKey: false });
+  assert.equal(f.folds.length, 1);
+  f.plugin.useSubtreeTab = false;
+  assert.equal(f.key("Tab", { altKey: false }).defaultPrevented, undefined);
+  for (const line of [1, 5, 8]) {
+    const elsewhere = await fixture(text, line);
+    assert.equal(elsewhere.key("Tab", { altKey: false }).defaultPrevented, undefined);
+  }
+});
+
 test("Shift-Tab cycles overview, contents, and show all without changing text", async () => {
   const text = "# Root\nintro\n## Child\nsecret\n# Next\nbody";
   const f = await fixture(text, 3, 2);

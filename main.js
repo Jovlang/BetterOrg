@@ -374,6 +374,20 @@ function moveLine(doc, cursor, action) {
   return { output, cursor: { ...cursor, line: next } };
 }
 
+function headingFoldEnd(lines, start, end) {
+  let last = end - 1;
+  while (last > start && !lines[last].trim()) last--;
+  return Math.max(start, last);
+}
+
+function headingFoldRange(cm, doc, heading, end = heading.end) {
+  const last = headingFoldEnd(doc.lines, heading.start, end);
+  if (last > heading.start) return {
+    from: cm.state.doc.line(heading.start + 1).to,
+    to: cm.state.doc.line(last + 1).to
+  };
+}
+
 function foldPlan(editor, doc, result) {
   const cm = editor.cm;
   if (!result.mapLine || !folding || !cm?.state || !cm.dispatch) return;
@@ -396,13 +410,13 @@ function foldPlan(editor, doc, result) {
     const lastLine = last.number - 1, mappedLast = result.mapLine(lastLine);
     let startCh = Math.max(0, from - start.from + result.output[line].length - doc.lines[oldLine].length);
     let end = offsets[mappedLast] + to - last.from + result.output[mappedLast].length - doc.lines[lastLine].length;
-    if (oldHeading && heading && from === start.to) {
+    if (oldHeading && heading && from === start.to &&
+        to >= headingFoldRange(cm, doc, oldHeading)?.to) {
       startCh = result.output[line].length;
       // Recompute heading folds from the new subtree boundary. In particular,
       // a folded refile destination must also hide its newly inserted child.
       if (heading.end === line + 1) return;
-      let lastContent = heading.end - 1;
-      while (lastContent > line && !result.output[lastContent].trim()) lastContent--;
+      const lastContent = headingFoldEnd(result.output, line, heading.end);
       end = offsets[lastContent] + result.output[lastContent].length;
     }
     const range = { from: offsets[line] + startCh, to: Math.min(end, length) };
@@ -416,8 +430,16 @@ function foldPlan(editor, doc, result) {
   return { cm, desired, cursor };
 }
 
+const foldKey = ({ from, to }) => from + ":" + to;
+
+function currentFolds(cm) {
+  const ranges = [];
+  folding.foldedRanges(cm.state).between(0, cm.state.doc.length, (from, to) => ranges.push({ from, to }));
+  return ranges;
+}
+
 function restoreFolds({ cm, desired, selection }) {
-  const key = ({ from, to }) => from + ":" + to;
+  const key = foldKey;
   const wanted = new Set(desired.map(key)), existing = new Set(), effects = [];
   folding.foldedRanges(cm.state).between(0, cm.state.doc.length, (from, to) => {
     const range = { from, to }, id = key(range);
@@ -427,6 +449,37 @@ function restoreFolds({ cm, desired, selection }) {
   for (const range of desired) if (!existing.has(key(range))) effects.push(folding.foldEffect.of(range));
   // Dispatch synchronously before the editor paints the moved text.
   if (effects.length || selection) cm.dispatch({ effects, ...(selection ? { selection } : {}) });
+}
+
+function cycleSubtree(editor, checking = false) {
+  const cm = editor.cm;
+  if (!folding || !cm?.state || !cm.dispatch || !singleCursor(editor)) return false;
+  const doc = documentLines(editor.getValue());
+  const root = doc.headings.find(h => h.start === editor.getCursor().line);
+  if (!root || doc.setext) return false;
+  const needsExtension = folding.foldState && !cm.state.field(folding.foldState, false);
+  if (needsExtension && !appendConfig) return false;
+  const whole = headingFoldRange(cm, doc, root);
+  if (checking || !whole) return true;
+
+  const children = doc.headings.filter(h => h.parent === root);
+  const childView = children.length ? [
+    headingFoldRange(cm, doc, root, children[0].start),
+    ...children.map(h => headingFoldRange(cm, doc, h))
+  ].filter(Boolean) : [];
+  const lastOffset = cm.state.doc.line(root.end).to;
+  const inside = r => whole.from <= r.from && r.to <= lastOffset;
+  const current = currentFolds(cm);
+  const local = current.filter(inside);
+  const collapsed = local.some(r => r.from === whole.from && r.to >= whole.to);
+  const keys = new Set(local.map(foldKey));
+  const showingChildren = childView.length && local.length === childView.length &&
+    childView.every(r => keys.has(foldKey(r)));
+  const next = collapsed ? childView : showingChildren ? [] : [whole];
+
+  if (needsExtension) cm.dispatch({ effects: appendConfig.of(folding.codeFolding()) });
+  restoreFolds({ cm, desired: [...current.filter(r => !inside(r)), ...next] });
+  return true;
 }
 
 const globalFoldModes = new WeakMap();
@@ -444,17 +497,13 @@ function cycleDocument(editor, checking = false, fromHotkey = false) {
     return doc.headings.flatMap((heading, i) => {
       if (mode === 0 && heading.parent) return [];
       const end = mode === 0 ? heading.end : doc.headings[i + 1]?.start ?? doc.lines.length;
-      let last = end - 1;
-      while (last > heading.start && !doc.lines[last].trim()) last--;
-      if (last <= heading.start) return [];
-      return [{ from: cm.state.doc.line(heading.start + 1).to, to: cm.state.doc.line(last + 1).to }];
+      return headingFoldRange(cm, doc, heading, end) ?? [];
     });
   }
   if (!ranges(0).length) return false;
   if (checking) return true;
-  const signature = list => list.map(({ from, to }) => from + ":" + to).sort().join(",");
-  const current = [];
-  folding.foldedRanges(cm.state).between(0, cm.state.doc.length, (from, to) => current.push({ from, to }));
+  const signature = list => list.map(foldKey).sort().join(",");
+  const current = currentFolds(cm);
   const previous = globalFoldModes.get(cm);
   const mode = previous?.signature === signature(current) ? (previous.mode + 1) % 3 : 0;
   const desired = ranges(mode);
@@ -512,6 +561,13 @@ class BetterOrgSettings extends PluginSettingTab {
         await this.plugin.saveOptions();
       }));
     new Setting(this.containerEl)
+      .setName("Tab cycles subtree folding")
+      .setDesc("On a Markdown heading, cycles between folded, direct children, and fully expanded.")
+      .addToggle(toggle => toggle.setValue(this.plugin.useSubtreeTab).onChange(async value => {
+        this.plugin.useSubtreeTab = value;
+        await this.plugin.saveOptions();
+      }));
+    new Setting(this.containerEl)
       .setName("Shift + Tab cycles document folding")
       .setDesc("Cycles the Markdown outline outside tables. Disable to keep the original Shift + Tab behavior.")
       .addToggle(toggle => toggle.setValue(this.plugin.useFoldTab).onChange(async value => {
@@ -525,16 +581,19 @@ module.exports = class BetterOrg extends Plugin {
   async onload() {
     const options = await this.loadData();
     this.useArrows = options?.useArrows !== false;
+    this.useSubtreeTab = options?.useSubtreeTab !== false;
     this.useFoldTab = options?.useFoldTab !== false;
     this.addSettingTab(new BetterOrgSettings(this));
     // Capture before Obsidian's line-swap and list shortcuts. Only claim a
     // recognized structure, including at its boundaries (never swap one line).
     this.registerDomEvent(window, "keydown", event => {
-      if (this.useFoldTab && event.key === "Tab" && event.shiftKey && !event.altKey && !event.ctrlKey &&
+      if (event.key === "Tab" && !event.altKey && !event.ctrlKey &&
           !event.metaKey && !event.isComposing && !event.defaultPrevented) {
+        const enabled = event.shiftKey ? this.useFoldTab : this.useSubtreeTab;
+        if (!enabled) return;
         const view = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (view?.getMode() === "source" && view.editor?.hasFocus() &&
-            cycleDocument(view.editor, false, true)) {
+            (event.shiftKey ? cycleDocument(view.editor, false, true) : cycleSubtree(view.editor))) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }
@@ -614,12 +673,18 @@ module.exports = class BetterOrg extends Plugin {
       }
     });
     this.addCommand({
+      id: "cycle-subtree-folding", name: "Cycle subtree folding",
+      editorCheckCallback: (checking, editor) => cycleSubtree(editor, checking)
+    });
+    this.addCommand({
       id: "cycle-document-folding", name: "Cycle document folding",
       editorCheckCallback: (checking, editor) => cycleDocument(editor, checking)
     });
   }
 
-  saveOptions() { return this.saveData({ useArrows: this.useArrows, useFoldTab: this.useFoldTab }); }
+  saveOptions() {
+    return this.saveData({ useArrows: this.useArrows, useSubtreeTab: this.useSubtreeTab, useFoldTab: this.useFoldTab });
+  }
 
   onunload() { this.picker?.close(); }
 };
