@@ -13,8 +13,12 @@ Start in **Source mode**, with a single cursor on an ATX heading (`# Heading`) o
 
 The command palette also offers **Refile subtree under a heading…** (same note, as the target's last child), **Move table cell up/down**, and **Align table**. Table edits re-pad columns and keep the Markdown alignment markers with their columns. Each edit is a single undoable editor transaction.
 
+On ordinary prose, **Alt + ↑ / ↓** swaps the entire current paragraph with the adjacent paragraph, keeping the cursor on the same line of the moved text. It does not jump over headings, lists, tables, or code blocks.
+
+On a list marker, **Alt + ↑ / ↓** swaps sibling items, including their nested items and continuation text. **Alt + ← / →** outdents or indents a single item when safe; add **Shift** to carry its whole branch. Indenting nests under the preceding sibling; outdenting is limited to the last child so it cannot silently adopt later siblings. Ordered-list marker text is preserved.
+
 BetterOrg leaves the vault's existing hotkey assignments alone. Its contextual shortcuts work in Obsidian's main window; outside its editing contexts the normal shortcuts still apply. Disable them in **Settings → BetterOrg** if you prefer assigning commands under **Settings → Hotkeys**.
 
-Outline edits skip fenced code and frontmatter, stop at levels 1 and 6, and avoid promotion that would absorb a following section. Notes with detected Setext headings or unclosed protected blocks are not edited by the outline commands. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column. Folding and list editing remain Obsidian's own.
+Outline edits skip fenced code and frontmatter, stop at levels 1 and 6, and avoid promotion that would absorb a following section. Notes with detected Setext headings or unclosed protected blocks are not edited by the outline commands. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column.
 
 Developer test: run `node --test main.test.cjs` from this directory.

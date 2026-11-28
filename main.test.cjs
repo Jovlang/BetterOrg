@@ -149,7 +149,7 @@ test("contextual arrows override line swapping only within a supported structure
   assert.equal(f.key("ArrowDown").stopped, true);
   assert.equal(f.edits, 1);
   assert.equal(f.key("ArrowUp", { ctrlKey: true }).stopped, undefined);
-  assert.equal((await fixture("- item", 0)).key("ArrowRight").stopped, undefined);
+  assert.equal((await fixture("> quote", 0)).key("ArrowRight").stopped, undefined);
 });
 
 test("moving a folded branch preserves its fold and the nested fold", async () => {
@@ -170,4 +170,46 @@ test("refiling into a folded heading keeps the destination closed", async () => 
   assert.equal(f.editor.getValue(), "# B\nbody\n## A\nsecret");
   assert.deepEqual(f.folds, [{ from: 3, to: 20 }]);
   assert.deepEqual(f.editor.getCursor(), { line: 0, ch: 3 });
+});
+
+test("Alt arrows swap whole paragraphs and keep the cursor and blank separators", async () => {
+  const original = "# A\nFirst line\nsecond line\n\n\nOther paragraph\n# B\nNext section\n";
+  const f = await fixture(original, 2, 4);
+  assert.equal(f.key("ArrowDown").stopped, true);
+  assert.equal(f.editor.getValue(), "# A\nOther paragraph\n\n\nFirst line\nsecond line\n# B\nNext section\n");
+  assert.deepEqual(f.editor.getCursor(), { line: 5, ch: 4 });
+  assert.equal(f.key("ArrowDown").stopped, true);
+  assert.equal(f.edits, 1);
+  assert.equal(f.run("up"), true);
+  assert.equal(f.editor.getValue(), original);
+});
+
+test("paragraph movement does not cross or split lists, quotes, tables, or code", async () => {
+  for (const block of ["- one\nlazy continuation", "> quote\nlazy continuation",
+    "| A |\n| --- |\n| B |", "```txt\ncode\n```"]) {
+    const f = await fixture("Plain paragraph\n\n" + block + "\n\nMore prose", 0);
+    assert.equal(f.run("down"), false);
+    assert.equal(f.key("ArrowDown").stopped, true);
+    assert.equal(f.edits, 0);
+  }
+});
+
+test("list item movement takes children and continuation text along", async () => {
+  const f = await fixture("- A\n  continuation\n  - child\n\n- B\n\nOutside", 0);
+  assert.equal(f.key("ArrowDown").stopped, true);
+  assert.equal(f.editor.getValue(), "- B\n\n- A\n  continuation\n  - child\n\nOutside");
+  assert.equal(f.run("up"), true);
+  assert.equal(f.editor.getCursor().line, 0);
+});
+
+test("shifted horizontal arrows relevel the list branch; unshifted arrows protect children", async () => {
+  const f = await fixture("- Parent\n- Item\n  - child\n- Next", 1);
+  assert.equal(f.run("right"), false);
+  assert.equal(f.key("ArrowRight", { shiftKey: true }).stopped, true);
+  assert.equal(f.editor.getValue(), "- Parent\n  - Item\n    - child\n- Next");
+  assert.equal(f.run("shift-left"), true);
+  assert.equal(f.editor.getValue(), "- Parent\n- Item\n  - child\n- Next");
+  const leaf = await fixture("- First\n- Leaf", 1);
+  assert.equal(leaf.run("right"), true);
+  assert.equal(leaf.editor.getValue(), "- First\n  - Leaf");
 });

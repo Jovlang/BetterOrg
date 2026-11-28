@@ -96,6 +96,141 @@ function headingText(h, delta) {
   return h.indent + "#".repeat(h.level + delta) + h.rest;
 }
 
+function listAt(doc, line) {
+  const marker = /^( *)([-+*]|\d+[.)])([ \t]+|$)/;
+  const items = [], stack = [];
+  let top, nestedFence;
+  const headingLines = new Set(doc.headings.map(h => h.start));
+  const close = (end, indent = -1) => {
+    while (stack.length && (indent < 0 || stack.at(-1).indent >= indent)) stack.pop().end = end;
+  };
+  for (let i = 0; i < doc.lines.length; i++) {
+    const text = doc.lines[i];
+    const indent = /^ */.exec(text)[0].length;
+    const fenceMarker = /^ *(\x60{3,}|~{3,})(.*)$/.exec(text);
+    if (nestedFence) {
+      if (text.trim() && indent < nestedFence.indent) nestedFence = undefined;
+      else {
+        if (fenceMarker?.[1][0] === nestedFence.marker[0] &&
+            fenceMarker[1].length >= nestedFence.marker.length && !fenceMarker[2].trim()) nestedFence = undefined;
+        continue;
+      }
+    }
+    if (stack.length && indent >= stack.at(-1).content && fenceMarker) {
+      nestedFence = { indent: stack.at(-1).content, marker: fenceMarker[1] };
+      continue;
+    }
+    if (headingLines.has(i) || doc.blocked[i] || /^(?: {0,3}>| {0,3}(?:[-*_]\s*){3,}$)/.test(text)) {
+      if (text.trim() && (!stack.length || indent < stack.at(-1).content)) close(i);
+      continue;
+    }
+    if (!text.trim()) continue;
+    const m = marker.exec(text);
+    if (m && !m[3].includes("\t")) {
+      close(i, indent);
+      const parent = stack.at(-1);
+      if ((parent && indent < parent.content) || (!parent && indent > 3)) {
+        close(i);
+        continue;
+      }
+      const item = { start: i, end: doc.lines.length, indent,
+        content: indent + m[2].length + (m[3].length > 0 && m[3].length <= 4 ? m[3].length : 1), parent };
+      if (parent) parent.lastChild = item;
+      // Distinguish separate top-level lists even though both have no parent.
+      item.group = parent?.group ?? (top?.end === i ? top.group : i);
+      if (!parent) top = item;
+      items.push(item);
+      stack.push(item);
+    } else if (stack.length && indent < stack.at(-1).content &&
+        (!doc.lines[i - 1]?.trim() || /^(?: {0,3}<[a-z!]| {0,3}\$\$| {0,3}\|)/i.test(text))) close(i);
+  }
+  close(doc.lines.length);
+  const item = items.find(x => x.start === line);
+  return item ? { item, items } : undefined;
+}
+
+function listEdit(doc, cursor, action, list = listAt(doc, cursor.line)) {
+  if (!list || doc.openBlock) return;
+  const { item, items } = list, { lines } = doc;
+  const output = lines.slice();
+  const siblings = items.filter(x => x.group === item.group && x.parent === item.parent && x.indent === item.indent);
+  const index = siblings.indexOf(item);
+  if (action === "up" || action === "down") {
+    const other = siblings[index + (action === "up" ? -1 : 1)];
+    if (!other) return;
+    const [a, b] = action === "up" ? [other, item] : [item, other];
+    if (a.end !== b.start) return;
+    const trim = x => {
+      let end = x.end;
+      while (end > x.start + 1 && !lines[end - 1].trim()) end--;
+      return end;
+    };
+    const aEnd = trim(a), bEnd = trim(b), first = aEnd - a.start, second = bEnd - b.start, gap = b.start - aEnd;
+    output.splice(a.start, bEnd - a.start, ...lines.slice(b.start, bEnd),
+      ...lines.slice(aEnd, b.start), ...lines.slice(a.start, aEnd));
+    const mapLine = i => i < a.start || i >= bEnd ? i :
+      i < aEnd ? i + gap + second : i < b.start ? i + second - first : i - first - gap;
+    return { output, mapLine, cursor: { ...cursor, line: mapLine(item.start) } };
+  }
+  if (!/^(?:shift-)?(?:left|right)$/.test(action)) return;
+  const prev = siblings[index - 1];
+  let delta;
+  if (action.endsWith("right")) {
+    if (!prev || prev.end !== item.start) return;
+    delta = (prev.lastChild?.indent ?? prev.content) - item.indent;
+    if (delta <= 0) return;
+  } else {
+    if (!item.parent || item.end !== item.parent.end) return;
+    delta = item.parent.indent - item.indent;
+  }
+  const subtree = action.startsWith("shift-");
+  // A heading-only-style edit is safe for a list item only when it has
+  // no continuation text or children that would be separated from it.
+  if (!subtree && lines.slice(item.start + 1, item.end).some(x => x.trim())) return;
+  for (let i = item.start; i < (subtree ? item.end : item.start + 1); i++) {
+    if (!lines[i].trim()) continue;
+    // Lazy continuations may be unindented; don't strip their content.
+    if (delta < 0 && /^ */.exec(lines[i])[0].length < -delta) return;
+    output[i] = delta > 0 ? " ".repeat(delta) + lines[i] : lines[i].slice(-delta);
+  }
+  return { output, mapLine: i => i, cursor: { ...cursor, ch: Math.max(0, cursor.ch + delta) } };
+}
+
+function paragraphAt(doc, line) {
+  const { lines, blocked, headings } = doc;
+  const boundary = i => i < 0 || i >= lines.length || !lines[i].trim() ||
+    headings.some(h => h.start === i);
+  if (boundary(line)) return;
+  let start = line, end = line + 1;
+  while (!boundary(start - 1)) start--;
+  while (!boundary(end)) end++;
+  for (let i = start; i < end; i++) {
+    // Reject the entire run when it contains a special block, including lazy
+    // continuations of a list or quote. Don't split those into paragraphs.
+    if (blocked[i] || /^(?: {4}| {0,3}\t)|^\s*(?:[>|<]|[-+*](?:\s|$)|\d+[.)](?:\s|$)|\[[^\]]+\]:|\$\$|(?:[-*_]\s*){3,}$|=+\s*$|!\[\[)/.test(lines[i])) return;
+    if (splitRow(lines[i])) return;
+  }
+  return { start, end };
+}
+
+function paragraphEdit(doc, cursor, action, paragraph = paragraphAt(doc, cursor.line)) {
+  if (!paragraph || (action !== "up" && action !== "down")) return;
+  const { lines } = doc;
+  let neighbor = action === "up" ? paragraph.start - 1 : paragraph.end;
+  const step = action === "up" ? -1 : 1;
+  while (neighbor >= 0 && neighbor < lines.length && !lines[neighbor].trim() && !doc.blocked[neighbor]) neighbor += step;
+  const other = paragraphAt(doc, neighbor);
+  if (!other) return;
+  const [a, b] = action === "up" ? [other, paragraph] : [paragraph, other];
+  const first = a.end - a.start, second = b.end - b.start, gap = b.start - a.end;
+  const output = lines.slice();
+  output.splice(a.start, b.end - a.start, ...lines.slice(b.start, b.end),
+    ...lines.slice(a.end, b.start), ...lines.slice(a.start, a.end));
+  const mapLine = line => line < a.start || line >= b.end ? line :
+    line < a.end ? line + gap + second : line < b.start ? line + second - first : line - first - gap;
+  return { output, mapLine, cursor: { ...cursor, line: mapLine(cursor.line) } };
+}
+
 function refiles(doc, root) {
   if (!root || doc.setext || doc.openBlock) return [];
   const branch = doc.headings.filter(h => h.start >= root.start && h.start < root.end);
@@ -246,8 +381,9 @@ function foldPlan(editor, doc, result) {
     const start = cm.state.doc.lineAt(from), last = cm.state.doc.lineAt(to - 1);
     const oldLine = start.number - 1, line = result.mapLine(oldLine);
     const oldHeading = oldHeadings.get(oldLine), heading = newHeadings.get(line);
-    let startCh = from - start.from;
-    let end = offsets[result.mapLine(last.number - 1)] + to - last.from;
+    const lastLine = last.number - 1, mappedLast = result.mapLine(lastLine);
+    let startCh = Math.max(0, from - start.from + result.output[line].length - doc.lines[oldLine].length);
+    let end = offsets[mappedLast] + to - last.from + result.output[mappedLast].length - doc.lines[lastLine].length;
     if (oldHeading && heading && from === start.to) {
       startCh = result.output[line].length;
       // Recompute heading folds from the new subtree boundary. In particular,
@@ -343,18 +479,23 @@ module.exports = class BetterOrg extends Plugin {
       const cursor = editor.getCursor(), original = editor.getValue(), doc = documentLines(original);
       const table = tableAt(doc, cursor.line);
       const heading = doc.headings.some(h => h.start === cursor.line);
-      if (!table && (!heading || (event.shiftKey && /Up|Down/.test(direction[1])))) return;
+      const vertical = /Up|Down/.test(direction[1]);
+      const list = !table && !heading && !(event.shiftKey && vertical) && listAt(doc, cursor.line);
+      const paragraph = !table && !heading && !list && vertical && !event.shiftKey && paragraphAt(doc, cursor.line);
+      if (!table && !list && !paragraph && (!heading || (event.shiftKey && vertical))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const id = (event.shiftKey ? "shift-" : "") + direction[1].toLowerCase();
-      const result = table ? tableEdit(doc, cursor, id, table) : outline(doc, cursor, id);
+      const result = table ? tableEdit(doc, cursor, id, table) :
+        list ? listEdit(doc, cursor, id, list) :
+          paragraph ? paragraphEdit(doc, cursor, id, paragraph) : outline(doc, cursor, id);
       if (result) apply(editor, original, doc, result);
     }, { capture: true });
     const actions = {
-      up: "Move subtree / table row up",
-      down: "Move subtree / table row down",
-      left: "Promote heading only / move table column left",
-      right: "Demote heading only / move table column right",
+      up: "Move subtree / list item / paragraph / table row up",
+      down: "Move subtree / list item / paragraph / table row down",
+      left: "Promote heading / outdent item / move table column left",
+      right: "Demote heading / indent item / move table column right",
       "shift-up": "Delete table row",
       "shift-down": "Insert table row below",
       "shift-left": "Promote subtree / delete table column",
@@ -371,7 +512,8 @@ module.exports = class BetterOrg extends Plugin {
           const original = editor.getValue(), doc = documentLines(original), cursor = editor.getCursor();
           const inTable = tableAt(doc, cursor.line);
           const result = inTable ? tableEdit(doc, cursor, id, inTable) :
-            /^(?:up|down|(?:shift-)?(?:left|right))$/.test(id) ? outline(doc, cursor, id) : undefined;
+            /^(?:up|down|(?:shift-)?(?:left|right))$/.test(id) ?
+              outline(doc, cursor, id) ?? listEdit(doc, cursor, id) ?? paragraphEdit(doc, cursor, id) : undefined;
           if (!result) return false;
           if (!checking) apply(editor, original, doc, result);
           return true;
