@@ -362,6 +362,15 @@ function singleCursor(editor) {
     selections[0].anchor.ch === selections[0].head.ch;
 }
 
+function moveLine(doc, cursor, action) {
+  const line = cursor.line;
+  const next = line + (action === "shift-up" ? -1 : 1);
+  if (line < 0 || line >= doc.lines.length || next < 0 || next >= doc.lines.length) return;
+  const output = doc.lines.slice();
+  [output[line], output[next]] = [output[next], output[line]];
+  return { output, cursor: { ...cursor, line: next } };
+}
+
 function foldPlan(editor, doc, result) {
   const cm = editor.cm;
   if (!result.mapLine || !folding || !cm?.state || !cm.dispatch) return;
@@ -480,14 +489,15 @@ module.exports = class BetterOrg extends Plugin {
       const table = tableAt(doc, cursor.line);
       const heading = doc.headings.some(h => h.start === cursor.line);
       const vertical = /Up|Down/.test(direction[1]);
-      const list = !table && !heading && !(event.shiftKey && vertical) && listAt(doc, cursor.line);
+      const rawLine = !table && event.shiftKey && vertical;
+      const list = !table && !heading && !rawLine && listAt(doc, cursor.line);
       const paragraph = !table && !heading && !list && vertical && !event.shiftKey && paragraphAt(doc, cursor.line);
-      if (!table && !list && !paragraph && (!heading || (event.shiftKey && vertical))) return;
+      if (!table && !rawLine && !list && !paragraph && !heading) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const id = (event.shiftKey ? "shift-" : "") + direction[1].toLowerCase();
       const result = table ? tableEdit(doc, cursor, id, table) :
-        list ? listEdit(doc, cursor, id, list) :
+        rawLine ? moveLine(doc, cursor, id) : list ? listEdit(doc, cursor, id, list) :
           paragraph ? paragraphEdit(doc, cursor, id, paragraph) : outline(doc, cursor, id);
       if (result) apply(editor, original, doc, result);
     }, { capture: true });
@@ -496,8 +506,8 @@ module.exports = class BetterOrg extends Plugin {
       down: "Move subtree / list item / paragraph / table row down",
       left: "Promote heading / outdent item / move table column left",
       right: "Demote heading / indent item / move table column right",
-      "shift-up": "Delete table row",
-      "shift-down": "Insert table row below",
+      "shift-up": "Move line up / delete table row",
+      "shift-down": "Move line down / insert table row below",
       "shift-left": "Promote subtree / delete table column",
       "shift-right": "Demote subtree / insert table column to the right",
       "cell-up": "Move table cell up",
@@ -512,6 +522,7 @@ module.exports = class BetterOrg extends Plugin {
           const original = editor.getValue(), doc = documentLines(original), cursor = editor.getCursor();
           const inTable = tableAt(doc, cursor.line);
           const result = inTable ? tableEdit(doc, cursor, id, inTable) :
+            id === "shift-up" || id === "shift-down" ? moveLine(doc, cursor, id) :
             /^(?:up|down|(?:shift-)?(?:left|right))$/.test(id) ?
               outline(doc, cursor, id) ?? listEdit(doc, cursor, id) ?? paragraphEdit(doc, cursor, id) : undefined;
           if (!result) return false;

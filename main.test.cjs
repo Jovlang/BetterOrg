@@ -213,3 +213,16 @@ test("shifted horizontal arrows relevel the list branch; unshifted arrows protec
   assert.equal(leaf.run("right"), true);
   assert.equal(leaf.editor.getValue(), "- First\n  - Leaf");
 });
+
+test("shifted vertical arrows move only the current line outside tables", async () => {
+  const f = await fixture("# Heading\nbody\n\n", 0, 3);
+  assert.equal(f.key("ArrowDown", { shiftKey: true }).stopped, true);
+  assert.equal(f.editor.getValue(), "body\n# Heading\n\n");
+  assert.deepEqual(f.editor.getCursor(), { line: 1, ch: 3 });
+  assert.equal(f.run("shift-up"), true);
+  assert.equal(f.run("shift-up"), false);
+  assert.equal(f.editor.getValue(), "# Heading\nbody\n\n");
+  const table = await fixture("| A |\n| --- |\n| value |", 2);
+  assert.equal(table.key("ArrowUp", { shiftKey: true }).stopped, true);
+  assert.equal(table.editor.getValue(), "| A   |\n| --- |");
+});
