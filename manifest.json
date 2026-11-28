@@ -1,0 +1,9 @@
+{
+  "id": "betterorg",
+  "name": "BetterOrg",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Org-style keyboard editing for Markdown outlines and tables.",
+  "author": "BetterOrg",
+  "isDesktopOnly": false
+}

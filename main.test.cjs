@@ -1,0 +1,173 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Module = require("node:module");
+const load = Module._load;
+let BetterOrg;
+try {
+  Module._load = function (id, ...args) {
+    if (id === "@codemirror/language") return {
+      foldedRanges: state => ({
+        size: state.ranges.length,
+        between: (_from, _to, visit) => state.ranges.forEach(r => visit(r.from, r.to))
+      }),
+      foldEffect: { of: range => ({ add: range }) },
+      unfoldEffect: { of: range => ({ remove: range }) }
+    };
+    if (id === "obsidian") return {
+      Plugin: class {}, Notice: class {}, FuzzySuggestModal: class {
+        setPlaceholder() {} open() {} close() {}
+      }, PluginSettingTab: class {}
+    };
+    return load.call(this, id, ...args);
+  };
+  BetterOrg = require("./main.js");
+} finally { Module._load = load; }
+
+async function fixture(text, line, ch = 3) {
+  const plugin = new BetterOrg(), commands = {};
+  const oldWindow = global.window;
+  global.window = {};
+  Object.assign(plugin, {
+    loadData: async () => null, addSettingTab() {},
+    registerDomEvent(_window, _event, fn) { this.keydown = fn; },
+    addCommand(cmd) { commands[cmd.id] = cmd; }
+  });
+  try { await plugin.onload(); } finally { global.window = oldWindow; }
+  let cursor = { line, ch }, edits = 0;
+  let ranges = [];
+  const fold = (first, last) => {
+    const end = i => text.split("\n").slice(0, i + 1).join("\n").length;
+    ranges.push({ from: end(first), to: end(last) });
+  };
+  const editor = {
+    cm: {
+      get state() {
+        return { ranges, doc: { length: text.length, lineAt(offset) {
+          const { line, ch } = editor.offsetToPos(offset);
+          return { number: line + 1, from: offset - ch, to: offset - ch + text.split("\n")[line].length };
+        } } };
+      },
+      dispatch({ effects }) {
+        for (const effect of effects) {
+          if (effect.add) ranges.push(effect.add);
+          else ranges = ranges.filter(r => r.from !== effect.remove.from || r.to !== effect.remove.to);
+        }
+      }
+    },
+    getCursor: () => cursor, getValue: () => text, hasFocus: () => true,
+    listSelections: () => [{ anchor: cursor, head: cursor }],
+    offsetToPos(offset) {
+      const prefix = text.slice(0, offset).split("\n");
+      return { line: prefix.length - 1, ch: prefix.at(-1).length };
+    },
+    transaction({ changes: [{ from, to, text: replacement }], selection }) {
+      const offset = p => text.split("\n").slice(0, p.line).reduce((n, l) => n + l.length + 1, p.ch);
+      text = text.slice(0, offset(from)) + replacement + text.slice(offset(to));
+      cursor = selection.from;
+      ranges = []; // Model folds invalidated by the replacement.
+      edits++;
+    }
+  };
+  const run = (id, checking = false) => commands[id].editorCheckCallback(checking, editor, { file: { path: "Note.md" } });
+  plugin.app = { workspace: { getActiveViewOfType: () => ({ editor, getMode: () => "source" }) } };
+  const key = (key, modifiers = {}) => {
+    const event = { key, altKey: true, preventDefault() { this.defaultPrevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }, ...modifiers };
+    plugin.keydown(event);
+    return event;
+  };
+  return { run, key, fold, editor, plugin, get folds() { return ranges; }, get edits() { return edits; } };
+}
+
+test("swaps complete siblings without touching frontmatter or fenced headings", async () => {
+  const prefix = "---\ntitle: Test\n---\n# Root\n";
+  const a = "## A\nbody\n```md\n# fake\n```\n### Child\n";
+  const b = "## B\ntail\n";
+  const f = await fixture(prefix + a + b, 4);
+  assert.equal(f.run("down", true), true);
+  assert.equal(f.edits, 0);
+  assert.equal(f.run("down"), true);
+  assert.equal(f.editor.getValue(), prefix + b + a);
+  assert.equal(f.editor.getCursor().line, 6);
+  assert.equal(f.edits, 1);
+  assert.equal(f.run("down"), false);
+});
+
+test("shifts a whole subtree but rejects losing children or exceeding level six", async () => {
+  const f = await fixture("# Root\n## A\n### Child\n## B", 1);
+  assert.equal(f.run("right"), false);
+  assert.equal(f.run("shift-right"), true);
+  assert.equal(f.editor.getValue(), "# Root\n### A\n#### Child\n## B");
+  assert.equal((await fixture("##### A\n###### Child", 0)).run("shift-right"), false);
+  assert.equal((await fixture("# A\ntext\n---\n# B", 0)).run("down"), false);
+});
+
+test("unshifted horizontal arrows relevel only the heading when safe", async () => {
+  const f = await fixture("## A\n#### Child\n## B", 0);
+  assert.equal(f.key("ArrowRight").stopped, true);
+  assert.equal(f.editor.getValue(), "### A\n#### Child\n## B");
+});
+
+test("refiles as last child and adjusts descendants", async () => {
+  const f = await fixture("# A\n## Child\n# B\nbody\n## Existing\n# C\n", 0);
+  assert.equal(f.run("refile"), true);
+  const picker = f.plugin.picker;
+  assert.deepEqual(picker.getItems().map(h => h.rest.trim()), ["B", "Existing", "C"]);
+  picker.onChooseItem(picker.getItems()[0]);
+  assert.equal(f.editor.getValue(), "# B\nbody\n## Existing\n## A\n### Child\n# C\n");
+});
+
+test("moves columns with alignment and escaped pipes, then inserts a row", async () => {
+  const f = await fixture("| A | B |\n| :--- | ---: |\n| one | x\\|y |\n| two | z |\n", 2);
+  assert.equal(f.run("right"), true);
+  assert.equal(f.editor.getValue(), "| B    | A    |\n| ---: | :--- |\n| x\\|y | one  |\n| z    | two  |\n");
+  assert.equal(f.run("shift-down"), true);
+  assert.equal(f.editor.getValue().split("\n")[3], "|      |      |");
+  assert.equal(f.run("shift-up"), true);
+  assert.equal(f.editor.getValue().split("\n")[3], "| z    | two  |");
+});
+
+test("swaps a single cell without moving the rest of its row", async () => {
+  const f = await fixture("| A | B |\n| --- | --- |\n| 1 | a |\n| 2 | b |", 2);
+  assert.equal(f.run("cell-down"), true);
+  assert.equal(f.editor.getValue(), "| A   | B   |\n| --- | --- |\n| 2   | a   |\n| 1   | b   |");
+});
+
+test("does not rewrite ragged or fenced tables, header rows, or the last column", async () => {
+  assert.equal((await fixture("| A | B |\n| --- | --- |\n| x |", 0)).run("align"), false);
+  assert.equal((await fixture("```\n| A |\n| --- |\n```", 1)).run("align"), false);
+  const f = await fixture("| A |\n| --- |\n| x |", 0);
+  assert.equal(f.run("shift-up"), false);
+  assert.equal(f.run("shift-left"), false);
+});
+
+test("contextual arrows override line swapping only within a supported structure", async () => {
+  const f = await fixture("# A\nbody\n# B", 0);
+  assert.equal(f.key("ArrowDown").stopped, true);
+  assert.equal(f.editor.getValue(), "# B\n# A\nbody");
+  assert.equal(f.key("ArrowDown").stopped, true);
+  assert.equal(f.edits, 1);
+  assert.equal(f.key("ArrowUp", { ctrlKey: true }).stopped, undefined);
+  assert.equal((await fixture("- item", 0)).key("ArrowRight").stopped, undefined);
+});
+
+test("moving a folded branch preserves its fold and the nested fold", async () => {
+  const f = await fixture("# A\nbody\n## child\nsecret\n# B\ntext", 0);
+  f.fold(0, 3);
+  f.fold(2, 3);
+  assert.equal(f.run("down"), true);
+  assert.equal(f.editor.getValue(), "# B\ntext\n# A\nbody\n## child\nsecret");
+  assert.deepEqual(f.folds, [{ from: 12, to: 33 }, { from: 26, to: 33 }]);
+});
+
+test("refiling into a folded heading keeps the destination closed", async () => {
+  const f = await fixture("# A\nsecret\n# B\nbody", 0);
+  f.fold(2, 3);
+  f.run("refile");
+  const picker = f.plugin.picker;
+  picker.onChooseItem(picker.getItems()[0]);
+  assert.equal(f.editor.getValue(), "# B\nbody\n## A\nsecret");
+  assert.deepEqual(f.folds, [{ from: 3, to: 20 }]);
+  assert.deepEqual(f.editor.getCursor(), { line: 0, ch: 3 });
+});
