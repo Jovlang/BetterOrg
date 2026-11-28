@@ -1,27 +1,43 @@
 # BetterOrg
 
-A local Obsidian plugin for editing the Markdown structure described in `BetterOrg.md`. No build step or network access is needed. Reload Obsidian if necessary, then enable **BetterOrg** under **Settings → Community plugins**.
+BetterOrg brings Org-mode-style keyboard editing to Obsidian. Move Markdown headings, list items, and paragraphs as blocks, edit tables from the keyboard, and fold a note down to its outline.
 
-Start in **Source mode**, with a single cursor on an ATX heading (`# Heading`) or inside a rectangular pipe table.
+## Install with BRAT
 
-| Keys | Heading | Table |
-| --- | --- | --- |
-| Alt + ↑ / ↓ | Move the subtree among adjacent same-level siblings | Swap the current body row up/down |
-| Alt + ← / → | Promote/demote just this heading | Move the current column left/right |
-| Alt + Shift + ↑ / ↓ | Move just the current line up/down | Delete current body row / insert a blank row below |
-| Alt + Shift + ← / → | Promote/demote the whole subtree | Delete current column / insert a blank column to its right |
+1. Install and enable **BRAT** from Obsidian's community plugins.
+2. In BRAT settings, choose **Add beta plugin** and enter `Jovlang/BetterOrg`.
+3. Enable **BetterOrg** under **Settings → Community plugins** if BRAT hasn't already enabled it.
 
-The command palette also offers **Refile subtree under a heading…** (same note, as the target's last child), **Move table cell up/down**, and **Align table**. Table edits re-pad columns and keep the Markdown alignment markers with their columns. Each edit is a single undoable editor transaction.
+For a manual install, download `main.js` and `manifest.json` from the [latest release](https://github.com/Jovlang/BetterOrg/releases/latest) into `.obsidian/plugins/betterorg/` in your vault, then enable the plugin.
 
-On ordinary prose, **Alt + ↑ / ↓** swaps the entire current paragraph with the adjacent paragraph, keeping the cursor on the same line of the moved text. It does not jump over headings, lists, tables, or code blocks.
-Outside tables, **Alt + Shift + ↑ / ↓** moves only the current line, regardless of its structure.
+## Keyboard shortcuts
 
-On a list marker, **Alt + ↑ / ↓** swaps sibling items, including their nested items and continuation text. **Alt + ← / →** outdents or indents a single item when safe; add **Shift** to carry its whole branch. Indenting nests under the preceding sibling; outdenting is limited to the last child so it cannot silently adopt later siblings. Ordered-list marker text is preserved.
+Use these shortcuts in Obsidian's Source mode. What they do depends on where your cursor is.
 
-**Shift + Tab** cycles the whole document through **Overview** (top-level headings), **Contents** (all headings, no section body text), and **Show All**. It leaves table navigation alone and does not edit the note. You can also run **Cycle document folding** from the command palette.
+| Shortcut | Headings | List items | Tables | Other text |
+| --- | --- | --- | --- | --- |
+| Alt + ↑ / ↓ | Move the subtree among siblings | Move the item and its children among siblings | Move the current body row | Swap adjacent paragraphs |
+| Alt + ← / → | Change only the current heading's level | Outdent or indent just the item when safe | Move the current column | — |
+| Alt + Shift + ↑ / ↓ | Move only the current line | Move only the current line | Delete the current body row / insert a row below | Move only the current line |
+| Alt + Shift + ← / → | Change the whole subtree's level | Outdent or indent the whole item branch | Delete the current column / insert a column to its right | — |
 
-BetterOrg leaves the vault's existing hotkey assignments alone. Its contextual shortcuts work in Obsidian's main window; outside its editing contexts the normal shortcuts still apply. Disable them in **Settings → BetterOrg** if you prefer assigning commands under **Settings → Hotkeys**.
+**Shift + Tab** cycles document folding: **Overview** (top-level headings) → **Contents** (all headings) → **Show All**. It leaves table navigation alone.
 
-**Alt + ← / →** changes only the current ATX heading, even if that changes which headings belong to its subtree. Heading levels still stop at 1 and 6. Whole-subtree edits retain their safeguards: they avoid absorbing following sections on promotion and are disabled in notes with detected Setext headings or unclosed protected blocks. Table commands require a top-level rectangular pipe table and don't move or delete the header row or delete the final column.
+BetterOrg doesn't overwrite your Obsidian hotkey assignments. You can turn off its contextual shortcuts in **Settings → BetterOrg** and assign your own keys to the commands under **Settings → Hotkeys**.
 
-Developer test: run `node --test main.test.cjs` from this directory.
+## Command palette
+
+- **Refile subtree under a heading…** moves a subtree under another heading in the same note.
+- **Move table cell up** and **Move table cell down** swap a cell with its neighbor without moving the whole row.
+- **Align table** pads the Markdown columns. Table edits also realign the columns automatically.
+- **Cycle document folding** runs the same cycle as Shift + Tab.
+
+## Notes
+
+- Outline commands work with `#` headings (levels 1–6). Changing just one heading can change which headings belong to its subtree. Whole-subtree operations retain safeguards against unexpected hierarchy changes.
+- List moves carry nested items and continuation text. Indenting nests the item under its preceding sibling; outdenting is limited to the last child.
+- Table commands work on rectangular pipe tables. They protect the header row and the final column from deletion.
+
+## Development
+
+No build step is required. Run `node --test main.test.cjs` from the repository root.
