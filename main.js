@@ -380,10 +380,10 @@ function headingFoldEnd(lines, start, end) {
   return Math.max(start, last);
 }
 
-function headingFoldRange(cm, doc, heading, end = heading.end) {
-  const last = headingFoldEnd(doc.lines, heading.start, end);
-  if (last > heading.start) return {
-    from: cm.state.doc.line(heading.start + 1).to,
+function branchFoldRange(cm, doc, branch, end = branch.end) {
+  const last = headingFoldEnd(doc.lines, branch.start, end);
+  if (last > branch.start) return {
+    from: cm.state.doc.line(branch.start + 1).to,
     to: cm.state.doc.line(last + 1).to
   };
 }
@@ -411,7 +411,7 @@ function foldPlan(editor, doc, result) {
     let startCh = Math.max(0, from - start.from + result.output[line].length - doc.lines[oldLine].length);
     let end = offsets[mappedLast] + to - last.from + result.output[mappedLast].length - doc.lines[lastLine].length;
     if (oldHeading && heading && from === start.to &&
-        to >= headingFoldRange(cm, doc, oldHeading)?.to) {
+        to >= branchFoldRange(cm, doc, oldHeading)?.to) {
       startCh = result.output[line].length;
       // Recompute heading folds from the new subtree boundary. In particular,
       // a folded refile destination must also hide its newly inserted child.
@@ -455,17 +455,23 @@ function cycleSubtree(editor, checking = false) {
   const cm = editor.cm;
   if (!folding || !cm?.state || !cm.dispatch || !singleCursor(editor)) return false;
   const doc = documentLines(editor.getValue());
-  const root = doc.headings.find(h => h.start === editor.getCursor().line);
-  if (!root || doc.setext) return false;
+  const line = editor.getCursor().line;
+  const heading = doc.headings.find(h => h.start === line);
+  if (heading && doc.setext) return false;
+  const list = heading ? undefined : listAt(doc, line);
+  const root = heading ?? list?.item;
+  if (!root) return false;
   const needsExtension = folding.foldState && !cm.state.field(folding.foldState, false);
   if (needsExtension && !appendConfig) return false;
-  const whole = headingFoldRange(cm, doc, root);
+  const whole = branchFoldRange(cm, doc, root);
+  // Let Obsidian indent list items that have nothing to fold.
+  if (list && !whole) return false;
   if (checking || !whole) return true;
 
-  const children = doc.headings.filter(h => h.parent === root);
+  const children = (list?.items ?? doc.headings).filter(node => node.parent === root);
   const childView = children.length ? [
-    headingFoldRange(cm, doc, root, children[0].start),
-    ...children.map(h => headingFoldRange(cm, doc, h))
+    branchFoldRange(cm, doc, root, children[0].start),
+    ...children.map(child => branchFoldRange(cm, doc, child))
   ].filter(Boolean) : [];
   const lastOffset = cm.state.doc.line(root.end).to;
   const inside = r => whole.from <= r.from && r.to <= lastOffset;
@@ -497,7 +503,7 @@ function cycleDocument(editor, checking = false, fromHotkey = false) {
     return doc.headings.flatMap((heading, i) => {
       if (mode === 0 && heading.parent) return [];
       const end = mode === 0 ? heading.end : doc.headings[i + 1]?.start ?? doc.lines.length;
-      return headingFoldRange(cm, doc, heading, end) ?? [];
+      return branchFoldRange(cm, doc, heading, end) ?? [];
     });
   }
   if (!ranges(0).length) return false;
@@ -562,7 +568,7 @@ class BetterOrgSettings extends PluginSettingTab {
       }));
     new Setting(this.containerEl)
       .setName("Tab cycles subtree folding")
-      .setDesc("On a Markdown heading, cycles between folded, direct children, and fully expanded.")
+      .setDesc("On a Markdown heading or foldable list item, cycles between folded, direct children, and fully expanded.")
       .addToggle(toggle => toggle.setValue(this.plugin.useSubtreeTab).onChange(async value => {
         this.plugin.useSubtreeTab = value;
         await this.plugin.saveOptions();

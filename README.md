@@ -21,7 +21,7 @@ Use these shortcuts while editing a note in Live Preview or Source mode. What th
 | Alt + Shift + ↑ / ↓ | Move only the current line | Move only the current line | Delete the current body row / insert a row below | Move only the current line |
 | Alt + Shift + ← / → | Change the whole subtree's level | Outdent or indent the whole item branch | Delete the current column / insert a column to its right | — |
 
-**Tab** on an ATX heading cycles just that subtree: **Folded** (only the heading) → **Children** (the heading and its direct child headings) → **Expanded** (all headings and text). A heading with no children toggles its body. Elsewhere, Tab keeps its normal behavior.
+**Tab** on an ATX heading or a foldable list item cycles just that branch: **Folded** (only the heading or item) → **Children** (show direct children) → **Expanded** (show everything in the branch). If there are no children, Tab toggles the body or continuation text. On single-line list items without children, Tab still indents as usual.
 
 **Shift + Tab** cycles document folding: **Overview** (top-level headings) → **Contents** (all headings) → **Show All**. It leaves table navigation alone.
 

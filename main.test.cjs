@@ -274,6 +274,43 @@ test("moving a subtree in Children mode preserves its partial heading fold", asy
   assert.deepEqual(f.folds, []);
 });
 
+test("Tab cycles a mixed list branch without touching its sibling fold", async () => {
+  const lines = ["- Parent", "  intro", "  1. Child", "     - [ ] Grandchild",
+    "  2. Leaf", "", "- Sibling", "  - Keep folded"];
+  const text = lines.join("\n");
+  const f = await fixture(text, 0);
+  const offset = i => f.editor.posToOffset({ line: i, ch: lines[i].length });
+  const range = (a, b) => ({ from: offset(a), to: offset(b) });
+  const sibling = range(6, 7);
+  const tab = () => assert.equal(f.key("Tab", { altKey: false }).defaultPrevented, true);
+  f.fold(6, 7);
+  assert.equal(f.run("cycle-subtree-folding", true), true);
+  assert.deepEqual(f.folds, [sibling]);
+  tab();
+  assert.deepEqual(f.folds, [sibling, range(0, 4)]);
+  tab();
+  assert.deepEqual(f.folds, [sibling, range(0, 1), range(2, 3)]);
+  tab();
+  assert.deepEqual(f.folds, [sibling]);
+  assert.equal(f.editor.getValue(), text);
+  assert.deepEqual(f.editor.getCursor(), { line: 0, ch: 3 });
+  assert.equal(f.edits, 0);
+});
+
+test("Tab toggles continuation text and leaves single-line list items and fenced code alone", async () => {
+  const text = "- [ ] Task\n  detail\n- Leaf\n\n```md\n- Not a list\n  - Not a child\n```";
+  const f = await fixture(text, 0);
+  for (const expected of [1, 0]) {
+    assert.equal(f.key("Tab", { altKey: false }).defaultPrevented, true);
+    assert.equal(f.folds.length, expected);
+  }
+  for (const line of [2, 5, 6]) {
+    const elsewhere = await fixture(text, line);
+    assert.equal(elsewhere.run("cycle-subtree-folding", true), false);
+    assert.equal(elsewhere.key("Tab", { altKey: false }).defaultPrevented, undefined);
+  }
+});
+
 test("Tab toggles leaf headings and leaves tables, body text, and fenced headings alone", async () => {
   const text = "# Leaf\nbody\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```md\n# Not a heading\n```";
   const f = await fixture(text, 0);
